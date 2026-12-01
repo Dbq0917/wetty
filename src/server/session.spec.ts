@@ -511,6 +511,36 @@ describe('server socket session lifecycle', () => {
     expect(unrelatedInputCount).to.equal(1);
   });
 
+  it('spawns the PTY with the last resize seen before it started', async () => {
+    const socket = createSocketHarness();
+    const session = createServerSession(socket.socket);
+    const pty = createPtyHarness();
+    const resizeSpy = sinon.spy(pty.pty, 'resize');
+    const spawnedDimensions: unknown[] = [];
+
+    socket.trigger('resize', { cols: 80, rows: 24 });
+    socket.trigger('resize', { cols: 0, rows: 24 });
+    socket.trigger('resize', { cols: 144, rows: 44 });
+
+    await spawn(socket.socket, ['login'], session, {
+      envVersion: () => Promise.resolve(9),
+      spawnPty: (_command, dimensions) => {
+        spawnedDimensions.push(dimensions);
+        return pty.pty;
+      },
+    });
+
+    expect(spawnedDimensions).to.deep.equal([{ cols: 144, rows: 44 }]);
+    expect(resizeSpy.called).to.equal(false);
+    expect(session.pendingResize.peek()).to.equal(undefined);
+
+    socket.trigger('resize', { cols: 160, rows: 48 });
+    expect(resizeSpy.calledOnceWithExactly(160, 48)).to.equal(true);
+
+    session.end('disposed');
+    expect(socket.listenerCount('resize')).to.equal(0);
+  });
+
   it('settles while command generation remains pending after disconnect', async () => {
     const socket = createSocketHarness();
     const gauge = createGaugeHarness();

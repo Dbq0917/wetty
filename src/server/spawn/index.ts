@@ -12,7 +12,7 @@ import { xterm } from '../pty/options.js';
 import { terminatePty } from '../pty/terminate.js';
 import { envVersionOr } from './env.js';
 import { logSafeArgs } from './log-safety.js';
-import { parseDimensions } from './resize.js';
+import { type Dimensions } from './resize.js';
 import type { ServerSession } from '../session.js';
 import type { Socket } from 'socket.io';
 
@@ -33,7 +33,7 @@ export interface SpawnPty {
 
 interface SpawnDependencies {
   envVersion(fallback: number, signal?: AbortSignal): Promise<number>;
-  spawnPty(command: string[]): SpawnPty;
+  spawnPty(command: string[], dimensions?: Dimensions): SpawnPty;
 }
 
 function isSessionActive(session: ServerSession): boolean {
@@ -46,7 +46,8 @@ export async function spawn(
   session: ServerSession,
   dependencies: SpawnDependencies = {
     envVersion: envVersionOr,
-    spawnPty: (command) => pty.spawn('/usr/bin/env', command, xterm),
+    spawnPty: (command, dimensions) =>
+      pty.spawn('/usr/bin/env', command, dimensions === undefined ? xterm : { ...xterm, ...dimensions }),
   },
 ): Promise<void> {
   const logger = getLogger();
@@ -55,7 +56,8 @@ export async function spawn(
 
   const cmd = version >= 9 ? ['-S', ...args] : args;
   logger.debug('Spawning PTY', { cmd: logSafeArgs(cmd) });
-  const term = dependencies.spawnPty(cmd);
+  const initialDimensions = session.pendingResize.consume();
+  const term = dependencies.spawnPty(cmd, initialDimensions);
   let ptyStatus: 'running' | 'exited' | 'terminated' = 'running';
   function terminate(): void {
     if (ptyStatus !== 'running') return;
@@ -88,19 +90,13 @@ export async function spawn(
     }
   }
 
-  function onResize(payload: unknown): void {
-    if (!session.active) return;
-    // Socket.IO does not catch throws in listeners, so an invalid size would
-    // otherwise take down the process and every other session with it.
-    const dimensions = parseDimensions(payload);
-    if (dimensions === undefined) {
-      logger.debug('Ignoring invalid resize request', { pid });
-      return;
-    }
+  function applyLiveResize(payload: unknown): void {
+    const dimensions = session.pendingResize.record(payload);
+    if (dimensions === undefined || !isSessionActive(session)) return;
     try {
       term.resize(dimensions.cols, dimensions.rows);
     } catch (error) {
-      logger.debug('Resize rejected by PTY', { pid, err: error });
+      logger.debug('Resize rejected by PTY', { pid: term.pid, err: error });
     }
   }
 
@@ -126,7 +122,7 @@ export async function spawn(
 
   function removeSessionListeners(): void {
     cleanup(() => {
-      socket.off('resize', onResize);
+      socket.off('resize', applyLiveResize);
     });
     cleanup(() => {
       socket.off('input', onInput);
@@ -171,7 +167,7 @@ export async function spawn(
       });
       return;
     }
-    socket.on('resize', onResize);
+    socket.on('resize', applyLiveResize);
     socket.on('input', onInput);
     socket.on('commit', onCommit);
   } catch (error) {

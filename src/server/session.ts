@@ -1,3 +1,5 @@
+import { logger as getLogger } from './observability/logger.js';
+import { createPendingResize, type PendingResize } from './spawn/resize.js';
 import type { ClientToServerEvents, ServerToClientEvents } from '../protocol/socket-events.js';
 import type { Socket } from 'socket.io';
 
@@ -11,6 +13,7 @@ export interface ServerSession {
   readonly active: boolean;
   readonly completion: Promise<SessionEndReason>;
   readonly reason: SessionEndReason | undefined;
+  readonly pendingResize: PendingResize;
   readonly signal: AbortSignal;
   end(reason: SessionEndReason): void;
   own(cleanup: Cleanup): Cleanup;
@@ -37,6 +40,15 @@ export function createServerSession(
   let resolveCompletion: (reason: SessionEndReason) => void = () => undefined;
   const completion = new Promise<SessionEndReason>((resolve) => {
     resolveCompletion = resolve;
+  });
+  const logger = getLogger();
+  // Attach before the login command runs so the browser's first resize, which
+  // arrives while no PTY exists yet, is remembered rather than dropped.
+  const pendingResize = createPendingResize(socket, () => {
+    logger.debug('Ignoring invalid resize request before PTY startup');
+  });
+  cleanups.push(() => {
+    pendingResize.dispose();
   });
 
   function reportCleanupError(error: unknown): void {
@@ -95,6 +107,7 @@ export function createServerSession(
     get reason() {
       return state.status === 'ended' ? state.reason : undefined;
     },
+    pendingResize,
     signal: abortController.signal,
     end,
     own,
