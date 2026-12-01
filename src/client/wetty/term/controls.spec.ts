@@ -65,7 +65,33 @@ describe('terminal controls lifecycle', () => {
     expect(dom.window.document.querySelector('.onscreen-buttons')?.classList.contains('active')).to.equal(false);
   });
 
-  it('clears latched CTRL state and delayed input during disposal', () => {
+  it('encodes symbol combinations without a trailing delete', () => {
+    const clock = sinon.useFakeTimers();
+    const terminal: FakeTerminal = {
+      focus: sinon.spy(),
+      input: sinon.spy(),
+    };
+    windowTarget.wetty_term = terminal;
+
+    const combos: [string, string][] = [
+      ['[', '\x1B'],
+      ['\\', '\x1C'],
+      [']', '\x1D'],
+      ['^', '\x1E'],
+      ['_', '\x1F'],
+      ['?', '\x7F'],
+    ];
+    for (const [key] of combos) {
+      windowTarget.toggleCTRL?.();
+      dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keyup', { key }));
+    }
+    clock.tick(1000);
+
+    expect(terminal.input.args).to.deep.equal(combos.map(([, data]) => [data, false]));
+    expect(dom.window.document.querySelector('#onscreen-ctrl')?.classList.contains('active')).to.equal(false);
+  });
+
+  it('clears latched CTRL state during disposal', () => {
     const clock = sinon.useFakeTimers();
     const terminal: FakeTerminal = {
       focus: sinon.spy(),

@@ -2,13 +2,32 @@ type ControlStatus = 'idle' | 'armed';
 
 interface ControlState {
   status: ControlStatus;
-  backspaceTimer?: ReturnType<typeof setTimeout>;
 }
 
 export interface TerminalControls {
   install(): void;
   reset(): void;
 }
+
+const LETTER_CODES: Readonly<Record<string, number>> = Object.fromEntries(
+  Array.from({ length: 26 }, (_, index) => [String.fromCharCode(65 + index), index + 1]),
+);
+
+const CONTROL_CODES: Readonly<Partial<Record<string, number>>> = {
+  ...LETTER_CODES,
+  '@': 0,
+  ' ': 0,
+  '[': 27,
+  '\\': 28,
+  ']': 29,
+  '^': 30,
+  _: 31,
+  '?': 127,
+  Backspace: 8,
+  Tab: 9,
+  Enter: 13,
+  Escape: 27,
+};
 
 export function createTerminalControls(
   windowTarget: Window = window,
@@ -22,16 +41,12 @@ export function createTerminalControls(
   }
 
   function transition(status: ControlStatus): void {
-    state = { ...state, status };
+    state = { status };
     controlButton()?.classList.toggle('active', status === 'armed');
   }
 
   function reset(): void {
-    if (state.backspaceTimer !== undefined) {
-      clearTimeout(state.backspaceTimer);
-    }
-    state = { status: 'idle' };
-    controlButton()?.classList.remove('active');
+    transition('idle');
   }
 
   function toggleCTRL(): void {
@@ -41,23 +56,19 @@ export function createTerminalControls(
 
   function handleControlKeyUp(event: KeyboardEvent): void {
     if (state.status !== 'armed') return;
-    const targetTerm = windowTarget.wetty_term;
-    if (event.key.length === 1 && /^[a-zA-Z0-9]$/.exec(event.key)) {
-      targetTerm?.input(String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64), false);
-      if (state.backspaceTimer !== undefined) {
-        clearTimeout(state.backspaceTimer);
-      }
-      const timer = setTimeout(() => {
-        if (state.backspaceTimer === timer) {
-          state = { ...state, backspaceTimer: undefined };
-        }
-        if (windowTarget.wetty_term === targetTerm) {
-          targetTerm?.input('\x7F', true);
-        }
-      }, 100);
-      state = { ...state, backspaceTimer: timer };
-    }
     transition('idle');
+    const key = event.key.length === 1 ? event.key.toUpperCase() : event.key;
+    const code = CONTROL_CODES[key];
+    if (code === undefined) return;
+    windowTarget.wetty_term?.input(String.fromCharCode(code), false);
+  }
+
+  function handleWindowBlur(): void {
+    reset();
+  }
+
+  function handleVisibilityChange(): void {
+    if (documentTarget.visibilityState === 'hidden') reset();
   }
 
   function press(data: string): void {
@@ -80,6 +91,8 @@ export function createTerminalControls(
     if (installed) return;
     installed = true;
     documentTarget.addEventListener('keyup', handleControlKeyUp);
+    windowTarget.addEventListener('blur', handleWindowBlur);
+    documentTarget.addEventListener('visibilitychange', handleVisibilityChange);
     windowTarget.toggleFunctions = toggleFunctions;
     windowTarget.toggleCTRL = toggleCTRL;
     windowTarget.pressESC = () => {
