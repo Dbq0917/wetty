@@ -6,6 +6,19 @@ const DEFAULT_FILE_END = '\u001b[4i';
 
 type OnCompleteFile = (bufferCharacters: string) => Promise<void>;
 
+/**
+ * Result of feeding one data block to the downloader.
+ *
+ * `visible` holds the characters the terminal has to render, while
+ * `swallowed` is the number of characters from this block that were retained
+ * as part of a file transfer and must never reach the terminal. Flow control
+ * must acknowledge both, since the server has accounted for every character.
+ */
+export interface ProcessedData {
+  visible: string;
+  swallowed: number;
+}
+
 async function onCompleteFile(bufferCharacters: string): Promise<void> {
   let fileNameBase64;
   let fileCharacters = bufferCharacters;
@@ -159,11 +172,25 @@ export class FileDownloader {
   }
 
   buffer(data: string): string {
+    return this.process(data).visible;
+  }
+
+  /**
+   * Separate a data block into the characters still visible to the terminal
+   * and the characters swallowed by an in-flight file transfer.
+   *
+   * Re-emitting a previously withheld partial begin marker (a false-positive
+   * marker match) can produce a negative `swallowed` value; paired with the
+   * visible length the two still settle exactly the bytes received in the
+   * block, so flow control neither over-commits nor leaves a backlog.
+   */
+  process(data: string): ProcessedData {
     // This is a optimization to quickly return if we know for
     // sure we don't need to loop over each character.
     if (this.fileBuffer.length === 0 && this.partialFileBegin.length === 0 && !data.includes(this.fileBegin[0])) {
-      return data;
+      return { visible: data, swallowed: 0 };
     }
-    return data.split('').map(this.bufferCharacter.bind(this)).join('');
+    const visible = data.split('').map(this.bufferCharacter.bind(this)).join('');
+    return { visible, swallowed: data.length - visible.length };
   }
 }

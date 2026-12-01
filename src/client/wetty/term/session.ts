@@ -1,4 +1,5 @@
 import type { ClientToServerEvents, ServerToClientEvents } from '../../../protocol/socket-events.js';
+import type { ProcessedData } from '../download.js';
 import type { Socket } from 'socket.io-client';
 
 type BrowserSessionState = { status: 'active' } | { status: 'disposed' };
@@ -9,12 +10,11 @@ interface Disposable {
 }
 
 interface FileDownloader {
-  buffer(data: string): string;
+  process(data: string): ProcessedData;
 }
 
 interface FlowControl {
-  ackBytes: number;
-  needsCommit(length: number): boolean;
+  consume(length: number): number[];
 }
 
 export interface SessionTerminal {
@@ -103,21 +103,13 @@ export function createBrowserSession(dependencies: BrowserSessionDependencies): 
 
   function onSocketData(data: string): void {
     if (state.status === 'disposed') return;
-    const remainingData = fileDownloader.buffer(data);
-    const downloadLength = data.length - remainingData.length;
-    if (downloadLength && flowControl.needsCommit(downloadLength)) {
-      socket.emit('commit', flowControl.ackBytes);
+    const { visible, swallowed } = fileDownloader.process(data);
+    const consumed = visible.length + swallowed;
+    const commits = consumed > 0 ? flowControl.consume(consumed) : [];
+    for (const commit of commits) {
+      socket.emit('commit', commit);
     }
-    if (!remainingData) return;
-    if (flowControl.needsCommit(remainingData.length)) {
-      term.write(remainingData, () => {
-        if (state.status === 'active') {
-          socket.emit('commit', flowControl.ackBytes);
-        }
-      });
-      return;
-    }
-    term.write(remainingData);
+    if (visible) term.write(visible);
   }
 
   function onLogin(): void {

@@ -2,6 +2,8 @@ import { expect } from 'chai';
 import 'mocha';
 import * as sinon from 'sinon';
 
+import { MAX_FLOW_CONTROL_COMMIT } from '../protocol/socket-events.js';
+import { FlowControlClient } from './wetty/flowcontrol';
 import {
   createBrowserSession,
   createSessionController,
@@ -136,10 +138,9 @@ function createSessionHarness(terminals: (SessionTerminal | undefined)[]) {
     windowTarget: windowTarget.target,
     beforeUnloadHandler: () => undefined,
     createTerminal: () => terminals.shift(),
-    createFileDownloader: () => ({ buffer: (data: string) => data }),
+    createFileDownloader: () => ({ process: (data: string) => ({ visible: data, swallowed: 0 }) }),
     createFlowControl: () => ({
-      ackBytes: 1,
-      needsCommit: () => true,
+      consume: (length: number) => [length],
     }),
     enableMobileKeyboard: () => {
       state.mobileKeyboardCount += 1;
@@ -212,13 +213,11 @@ describe('browser terminal session lifecycle', () => {
 
     harness.socket.trigger('connect');
     harness.socket.trigger('data', 'first output');
-    const delayedCommit = first.writes[0]?.callback;
     const staleSocketData = harness.socket.retained('data', 0);
     const staleTerminalData = first.retainedData();
     harness.socket.trigger('connect');
     const emissionsBeforeStaleCallbacks = harness.socket.emissions.length;
 
-    delayedCommit?.();
     staleSocketData?.('stale output');
     staleTerminalData('stale input');
 
@@ -330,5 +329,35 @@ describe('browser terminal session lifecycle', () => {
     replacementSession?.dispose();
     expect(replacement.term.dispose.calledOnce).to.equal(true);
     expect(harness.state.terminalReference).to.equal(undefined);
+  });
+
+  it('settles an oversized single block in bounded commits without debt or over-acknowledgement', () => {
+    const harness = createSessionHarness([createTerminalHarness().term]);
+    harness.dependencies.createFlowControl = () => new FlowControlClient();
+    const session = createBrowserSession(harness.dependencies);
+    const blockLength = 2 * MAX_FLOW_CONTROL_COMMIT + 5000;
+    const block = 'x'.repeat(blockLength);
+
+    harness.socket.trigger('connect');
+    harness.socket.trigger('data', block);
+
+    const commits = harness.socket.emissions
+      .filter(({ event }) => event === 'commit')
+      .map(({ args }) => args[0] as number);
+    expect(commits).to.deep.equal([MAX_FLOW_CONTROL_COMMIT, MAX_FLOW_CONTROL_COMMIT, 5000]);
+    expect(commits.every((commit) => commit <= MAX_FLOW_CONTROL_COMMIT)).to.equal(true);
+    expect(commits.reduce((total, commit) => total + commit, 0)).to.equal(blockLength);
+
+    const remainder = 'y'.repeat(1000);
+    harness.socket.trigger('data', remainder);
+    expect(harness.socket.emissions.filter(({ event }) => event === 'commit')).to.have.length(commits.length);
+
+    harness.socket.trigger('data', 'z'.repeat(262144 - 1000));
+    const finalCommits = harness.socket.emissions
+      .filter(({ event }) => event === 'commit')
+      .map(({ args }) => args[0] as number);
+    expect(finalCommits.reduce((total, commit) => total + commit, 0)).to.equal(blockLength + 262144);
+
+    session?.dispose();
   });
 });

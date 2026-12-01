@@ -163,4 +163,29 @@ describe('FileDownloader', () => {
     expect(onCompleteFileCallbackStub.calledTwice).to.be.true;
     expect(onCompleteFileCallbackStub.getCall(1).args[0]).to.equal('FILE2');
   });
+
+  it('reports swallowed file segments separately from visible text in mixed blocks', () => {
+    const onCompleteFileCallbackStub = sinon.stub(fileDownloader, 'onCompleteFileCallback');
+    const mixed = `DATA AT THE LEFT${FILE_BEGIN}FILE${FILE_END}DATA AT THE RIGHT`;
+
+    const processed = fileDownloader.process(mixed);
+
+    expect(processed.visible).to.equal('DATA AT THE LEFTDATA AT THE RIGHT');
+    expect(processed.swallowed).to.equal(`${FILE_BEGIN}FILE${FILE_END}`.length);
+    expect(processed.visible.length + processed.swallowed).to.equal(mixed.length);
+    expect(onCompleteFileCallbackStub.calledOnce).to.be.true;
+
+    const first = fileDownloader.process(`VISIBLE${FILE_BEGIN}SWAL`);
+    expect(first.visible).to.equal('VISIBLE');
+    expect(first.visible.length + first.swallowed).to.equal(`VISIBLE${FILE_BEGIN}SWAL`.length);
+
+    const second = fileDownloader.process(`LOWED${FILE_END}TAIL`);
+    expect(second.visible).to.equal('TAIL');
+    expect(second.visible.length + second.swallowed).to.equal(`LOWED${FILE_END}TAIL`.length);
+
+    const span = `VISIBLE${FILE_BEGIN}SWALLOWED${FILE_END}TAIL`;
+    expect(first.visible.length + second.visible.length + first.swallowed + second.swallowed).to.equal(span.length);
+    expect(onCompleteFileCallbackStub.calledTwice).to.be.true;
+    expect(onCompleteFileCallbackStub.getCall(1).args[0]).to.equal('SWALLOWED');
+  });
 });
